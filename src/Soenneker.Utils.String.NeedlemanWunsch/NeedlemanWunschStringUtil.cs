@@ -76,34 +76,30 @@ public static class NeedlemanWunschStringUtil
     {
         int width = columns.Length + 1;
         int[]? rented = null;
-        Span<int> storage = width <= 256
-            ? stackalloc int[width * 2]
-            : (rented = ArrayPool<int>.Shared.Rent(width * 2)).AsSpan(0, width * 2);
+        Span<int> row = width <= 512
+            ? stackalloc int[width]
+            : (rented = ArrayPool<int>.Shared.Rent(width)).AsSpan(0, width);
 
         try
         {
-            Span<int> previous = storage[..width];
-            Span<int> current = storage[width..];
+            for (int j = 0; j < width; j++)
+                row[j] = j;
 
-            for (var j = 0; j < width; j++)
-                previous[j] = j;
-
-            for (var i = 1; i <= rows.Length; i++)
+            for (int i = 1; i <= rows.Length; i++)
             {
-                current[0] = i;
-
-                for (var j = 1; j < width; j++)
+                int diagonal = i - 1;
+                int left = i;
+                char character = rows[i - 1];
+                for (int j = 1; j < width; j++)
                 {
-                    int cost = rows[i - 1] == columns[j - 1] ? 0 : 1;
-                    current[j] = Math.Min(previous[j] + 1, Math.Min(current[j - 1] + 1, previous[j - 1] + cost));
+                    int above = row[j];
+                    left = character == columns[j - 1] ? diagonal : 1 + Math.Min(diagonal, Math.Min(left, above));
+                    row[j] = left;
+                    diagonal = above;
                 }
-
-                Span<int> swap = previous;
-                previous = current;
-                current = swap;
             }
 
-            return previous[^1];
+            return row[^1];
         }
         finally
         {
