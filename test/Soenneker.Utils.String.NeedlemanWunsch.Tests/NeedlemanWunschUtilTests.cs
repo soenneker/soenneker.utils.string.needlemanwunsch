@@ -13,6 +13,17 @@ public class NeedlemanWunschUtilTests : HostedUnitTest
 
     [Test]
     [Arguments(63)]
+    [Arguments(65)]
+    [Arguments(1027)]
+    public void Unicode_and_null_characters_do_not_match_block_padding(int length)
+    {
+        string first = "λ" + new string('界', length - 2) + "\0";
+        string second = "\0" + new string('界', length - 2) + "λ";
+        NeedlemanWunschStringUtil.CalculateSimilarity(first, second).Should().Be(2);
+    }
+
+    [Test]
+    [Arguments(63)]
     [Arguments(64)]
     [Arguments(65)]
     [Arguments(128)]

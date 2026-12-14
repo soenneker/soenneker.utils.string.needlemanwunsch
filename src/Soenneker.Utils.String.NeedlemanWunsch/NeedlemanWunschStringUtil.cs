@@ -1,5 +1,7 @@
 using System;
 using System.Buffers;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using System.Diagnostics.Contracts;
 
 namespace Soenneker.Utils.String.NeedlemanWunsch;
@@ -62,11 +64,13 @@ public static class NeedlemanWunschStringUtil
             columns = temp;
         }
 
-        if (columns.Length is >= 4 and <= 1024 && System.Text.Ascii.IsValid(columns))
+        if (columns.Length >= 4)
         {
-            return columns.Length <= 64
-                ? ShortAsciiDistance(rows, columns)
-                : BlockAsciiDistance(rows, columns);
+            bool ascii = System.Text.Ascii.IsValid(columns);
+            if (ascii && columns.Length <= 64)
+                return ShortAsciiDistance(rows, columns);
+            if (ascii || columns.Length >= 16)
+                return BlockDistance(rows, columns, ascii);
         }
 
         return RowDistance(rows, columns);
@@ -109,20 +113,31 @@ public static class NeedlemanWunschStringUtil
     }
 
     // Extend the same recurrence across words. Addition and both shifts carry into the next word.
-    private static int BlockAsciiDistance(ReadOnlySpan<char> text, ReadOnlySpan<char> pattern)
+    private static int BlockDistance(ReadOnlySpan<char> text, ReadOnlySpan<char> pattern, bool ascii)
     {
         int blocks = (pattern.Length + 63) / 64;
-        int maskLength = 128 * blocks;
-        ulong[] rented = ArrayPool<ulong>.Shared.Rent(maskLength);
-        Span<ulong> masks = rented.AsSpan(0, maskLength);
+        // Bound the lookup table to 1 MiB. For Unicode or very long patterns, compare
+        // UTF-16 code units directly instead of allocating a mask per possible character.
+        int maskLength = ascii && blocks <= 1024 ? 128 * blocks : 0;
+        ulong[] rented = ArrayPool<ulong>.Shared.Rent(maskLength + 2 * blocks);
         try
         {
-            masks.Clear();
-            for (int i = 0; i < pattern.Length; i++)
-                masks[pattern[i] * blocks + (i >> 6)] |= 1UL << (i & 63);
+            Span<ulong> masks = rented.AsSpan(0, maskLength);
+            Span<char> tail = stackalloc char[64];
+            if (!masks.IsEmpty)
+            {
+                masks.Clear();
+                for (int i = 0; i < pattern.Length; i++)
+                    masks[pattern[i] * blocks + (i >> 6)] |= 1UL << (i & 63);
+            }
+            else if ((pattern.Length & 63) != 0)
+            {
+                tail.Clear();
+                pattern[(pattern.Length & ~63)..].CopyTo(tail);
+            }
 
-            Span<ulong> positive = stackalloc ulong[blocks];
-            Span<ulong> negative = stackalloc ulong[blocks];
+            Span<ulong> positive = rented.AsSpan(maskLength, blocks);
+            Span<ulong> negative = rented.AsSpan(maskLength + blocks, blocks);
             positive.Fill(ulong.MaxValue);
             negative.Clear();
             ulong last = 1UL << ((pattern.Length - 1) & 63);
@@ -134,7 +149,9 @@ public static class NeedlemanWunschStringUtil
                 int start = character * blocks;
                 for (int block = 0; block < blocks; block++)
                 {
-                    ulong equal = character < 128 ? masks[start + block] : 0;
+                    ulong equal = masks.IsEmpty
+                        ? MatchBlock(pattern, tail, block, character)
+                        : character < 128 ? masks[start + block] : 0;
                     ulong p = positive[block];
                     ulong n = negative[block];
                     ulong vertical = equal | n;
@@ -194,5 +211,29 @@ public static class NeedlemanWunschStringUtil
             negative = increase & vertical;
         }
         return distance;
+    }
+
+    private static ulong MatchBlock(ReadOnlySpan<char> pattern, ReadOnlySpan<char> tail, int block, char character)
+    {
+        int offset = block * 64;
+        int remaining = pattern.Length - offset;
+        ReadOnlySpan<ushort> units = MemoryMarshal.Cast<char, ushort>(remaining < 64 ? tail : pattern[offset..]);
+        ulong matches = 0;
+        if (!Vector128.IsHardwareAccelerated)
+        {
+            for (int i = 0; i < Math.Min(remaining, 64); i++)
+                matches |= (units[i] == character ? 1UL : 0UL) << i;
+            return matches;
+        }
+
+        Vector256<ushort> target = Vector256.Create((ushort)character);
+        for (int i = 0; i < 64; i += Vector256<ushort>.Count)
+        {
+            Vector256<ushort> equal = Vector256.Equals(Vector256.Create(units[i..]), target);
+            matches |= (ulong)equal.ExtractMostSignificantBits() << i;
+        }
+
+        // Padding cannot match, even when the input contains a null character.
+        return remaining < 64 ? matches & (ulong.MaxValue >> (64 - remaining)) : matches;
     }
 }
