@@ -64,52 +64,106 @@ public static class NeedlemanWunschStringUtil
             columns = temp;
         }
 
-        if (columns.Length >= 4)
+        // A single remaining character either matches once or needs one substitution.
+        if (columns.Length == 1)
+            return rows.Length - (rows.Contains(columns[0]) ? 1 : 0);
+
+        if (columns.Length <= 3 && rows.Length <= 16)
+            return RowDistance(rows, columns);
+
+        if (columns.Length <= 64)
         {
-            bool ascii = System.Text.Ascii.IsValid(columns);
-            if (ascii && columns.Length <= 64)
-                return ShortAsciiDistance(rows, columns);
-            if (ascii || columns.Length >= 16)
-                return BlockDistance(rows, columns, ascii);
+            if (!Vector128.IsHardwareAccelerated && !System.Text.Ascii.IsValid(columns))
+                return columns.Length < 16 ? RowDistance(rows, columns) : BlockDistance(rows, columns, false);
+
+            return ShortDistance(rows, columns);
         }
 
-        return RowDistance(rows, columns);
+        return BlockDistance(rows, columns, System.Text.Ascii.IsValid(columns));
+    }
+
+    // Myers' recurrence uses one bit per UTF-16 code unit for patterns of up to 64 units.
+    private static int ShortDistance(ReadOnlySpan<char> text, ReadOnlySpan<char> pattern)
+    {
+        ulong positive = ulong.MaxValue;
+        ulong negative = 0;
+        ulong last = 1UL << (pattern.Length - 1);
+        int distance = pattern.Length;
+
+        void Advance(ulong equal)
+        {
+            ulong vertical = equal | negative;
+            ulong horizontal = (unchecked((equal & positive) + positive) ^ positive) | equal;
+            ulong increase = negative | ~(horizontal | positive);
+            ulong decrease = positive & horizontal;
+            if ((increase & last) != 0)
+                distance++;
+            else if ((decrease & last) != 0)
+                distance--;
+
+            increase = (increase << 1) | 1;
+            decrease <<= 1;
+            positive = decrease | ~(vertical | increase);
+            negative = increase & vertical;
+        }
+
+        if (Vector256.IsHardwareAccelerated && pattern.Length <= Vector256<ushort>.Count)
+        {
+            Span<char> buffer = stackalloc char[Vector256<ushort>.Count];
+            buffer.Clear();
+            pattern.CopyTo(buffer);
+            var units = Vector256.Create(MemoryMarshal.Cast<char, ushort>(buffer));
+            uint valid = (1u << pattern.Length) - 1;
+            foreach (char character in text)
+            {
+                var equal = Vector256.Equals(units, Vector256.Create((ushort)character));
+                Advance(equal.ExtractMostSignificantBits() & valid);
+            }
+        }
+        else if (System.Text.Ascii.IsValid(pattern))
+        {
+            Span<ulong> matches = stackalloc ulong[128];
+            matches.Clear();
+            for (int i = 0; i < pattern.Length; i++)
+                matches[pattern[i]] |= 1UL << i;
+
+            foreach (char character in text)
+                Advance(character < matches.Length ? matches[character] : 0);
+        }
+        else
+        {
+            Span<char> tail = stackalloc char[64];
+            tail.Clear();
+            pattern.CopyTo(tail);
+            foreach (char character in text)
+                Advance(MatchBlock(pattern, tail, 0, character));
+        }
+
+        return distance;
     }
 
     private static int RowDistance(ReadOnlySpan<char> rows, ReadOnlySpan<char> columns)
     {
         int width = columns.Length + 1;
-        int[]? rented = null;
-        Span<int> row = width <= 512
-            ? stackalloc int[width]
-            : (rented = ArrayPool<int>.Shared.Rent(width)).AsSpan(0, width);
+        Span<int> row = stackalloc int[width];
+        for (int j = 0; j < width; j++)
+            row[j] = j;
 
-        try
+        for (int i = 1; i <= rows.Length; i++)
         {
-            for (int j = 0; j < width; j++)
-                row[j] = j;
-
-            for (int i = 1; i <= rows.Length; i++)
+            int diagonal = i - 1;
+            int left = i;
+            char character = rows[i - 1];
+            for (int j = 1; j < width; j++)
             {
-                int diagonal = i - 1;
-                int left = i;
-                char character = rows[i - 1];
-                for (int j = 1; j < width; j++)
-                {
-                    int above = row[j];
-                    left = character == columns[j - 1] ? diagonal : 1 + Math.Min(diagonal, Math.Min(left, above));
-                    row[j] = left;
-                    diagonal = above;
-                }
+                int above = row[j];
+                left = character == columns[j - 1] ? diagonal : 1 + Math.Min(diagonal, Math.Min(left, above));
+                row[j] = left;
+                diagonal = above;
             }
+        }
 
-            return row[^1];
-        }
-        finally
-        {
-            if (rented is not null)
-                ArrayPool<int>.Shared.Return(rented);
-        }
+        return row[^1];
     }
 
     // Extend the same recurrence across words. Addition and both shifts carry into the next word.
@@ -178,39 +232,6 @@ public static class NeedlemanWunschStringUtil
         {
             ArrayPool<ulong>.Shared.Return(rented, clearArray: true);
         }
-    }
-
-    // Myers' bit-vector recurrence tracks one DP column in two words.
-    // Each bit in a character's mask identifies one matching position in the shorter string.
-    private static int ShortAsciiDistance(ReadOnlySpan<char> text, ReadOnlySpan<char> pattern)
-    {
-        Span<ulong> matches = stackalloc ulong[128];
-        matches.Clear();
-        for (int i = 0; i < pattern.Length; i++)
-            matches[pattern[i]] |= 1UL << i;
-
-        ulong positive = ulong.MaxValue;
-        ulong negative = 0;
-        ulong last = 1UL << (pattern.Length - 1);
-        int distance = pattern.Length;
-        foreach (char character in text)
-        {
-            ulong equal = character < matches.Length ? matches[character] : 0;
-            ulong vertical = equal | negative;
-            ulong horizontal = (unchecked((equal & positive) + positive) ^ positive) | equal;
-            ulong increase = negative | ~(horizontal | positive);
-            ulong decrease = positive & horizontal;
-            if ((increase & last) != 0)
-                distance++;
-            else if ((decrease & last) != 0)
-                distance--;
-
-            increase = (increase << 1) | 1;
-            decrease <<= 1;
-            positive = decrease | ~(vertical | increase);
-            negative = increase & vertical;
-        }
-        return distance;
     }
 
     private static ulong MatchBlock(ReadOnlySpan<char> pattern, ReadOnlySpan<char> tail, int block, char character)
