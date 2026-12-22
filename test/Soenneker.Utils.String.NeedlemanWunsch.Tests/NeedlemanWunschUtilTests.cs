@@ -12,6 +12,34 @@ public class NeedlemanWunschUtilTests : HostedUnitTest
     }
 
     [Test]
+    [Arguments(2)]
+    [Arguments(7)]
+    [Arguments(8)]
+    [Arguments(9)]
+    [Arguments(16)]
+    [Arguments(17)]
+    [Arguments(64)]
+    [Arguments(65)]
+    public void Widely_separated_substitutions_return_exact_distance(int edits)
+    {
+        string text = new string('a', edits > 17 ? 2049 : 513);
+        char[] changed = text.ToCharArray();
+        for (int i = 0; i < edits; i++)
+            changed[i * (text.Length - 1) / (edits - 1)] = '\u03bb';
+
+        NeedlemanWunschStringUtil.CalculateSimilarity(text, new string(changed)).Should().Be(edits);
+    }
+
+    [Test]
+    public void Long_shifted_runs_allow_gaps_in_both_directions()
+    {
+        string run = new string('a', 256) + new string('b', 256);
+        NeedlemanWunschStringUtil.CalculateSimilarity("x" + run, run + "y").Should().Be(2);
+        NeedlemanWunschStringUtil.CalculateSimilarity(run + "yz", "x" + run).Should().Be(3);
+        NeedlemanWunschStringUtil.CalculateSimilarity("x" + run, run + "yz").Should().Be(3);
+    }
+
+    [Test]
     [Arguments(129)]
     [Arguments(513)]
     public void Interleaved_characters_and_a_missing_symbol_match_expected_scores(int length)

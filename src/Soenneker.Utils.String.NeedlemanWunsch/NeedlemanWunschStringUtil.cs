@@ -89,7 +89,66 @@ public static class NeedlemanWunschStringUtil
             return ShortDistance(rows, columns);
         }
 
+        // Bound the quadratic search by input length and cap stack use at 131 integers.
+        int limit = Math.Min(64, rows.Length / 32);
+        if (columns.Length >= 256 && rows.Length - columns.Length <= limit)
+        {
+            int distance = TrySmallDistance(rows, columns, limit);
+            if (distance >= 0)
+                return distance;
+        }
+
         return BlockDistance(rows, columns, System.Text.Ascii.IsValid(columns));
+    }
+
+    // Track the furthest row reached on each diagonal with exactly d edits.
+    // The common prefix has already been removed, so diagonal zero starts at row zero.
+    private static int TrySmallDistance(ReadOnlySpan<char> rows, ReadOnlySpan<char> columns, int limit)
+    {
+        int center = limit + 1;
+        Span<int> furthest = stackalloc int[2 * center + 1];
+        furthest.Fill(-1);
+        furthest[center] = 0;
+        int target = center + rows.Length - columns.Length;
+
+        int previous = 0;
+        for (int d = 1; d <= limit; d++)
+        {
+            // A diagonal must be reachable from both ends within the edit budget.
+            int remaining = limit - d;
+            int start = Math.Max(center - d, target - remaining);
+            int end = Math.Min(center + d, target + remaining);
+            int left = furthest[start - 1];
+            for (int k = start; k <= end; k++)
+            {
+                // Deletion and substitution consume a row. Insertion only consumes a column.
+                int row = Math.Max(Math.Max(left, furthest[k]) + 1, furthest[k + 1]);
+                left = furthest[k];
+                int column = row - (k - center);
+                if (row < rows.Length && column < columns.Length && rows[row] == columns[column])
+                    row += rows[row..].CommonPrefixLength(columns[column..]);
+
+                if (k == target && row >= rows.Length)
+                    return d;
+
+                furthest[k] = row;
+            }
+
+            // Avoid exploring more diagonals on unrelated strings.
+            if (d == 3 || (d & 7) == 0)
+            {
+                int best = 0;
+                for (int k = start; k <= end; k++)
+                    best = Math.Max(best, furthest[k]);
+
+                if (best - previous < (d == 3 ? 16 : 48))
+                    break;
+
+                previous = best;
+            }
+        }
+
+        return -1;
     }
 
     // Myers' recurrence uses one bit per UTF-16 code unit for patterns of up to 64 units.
