@@ -1,6 +1,7 @@
 using System.Numerics;
 using System;
 using System.Buffers;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Diagnostics.Contracts;
@@ -89,8 +90,29 @@ public static class NeedlemanWunschStringUtil
             return ShortDistance(rows, columns);
         }
 
-        // Bound the quadratic search by input length and cap stack use at 131 integers.
-        int limit = Math.Min(64, rows.Length / 32);
+        if (columns.Length >= 256)
+        {
+            if (columns[0] == columns[^1] && !columns.ContainsAnyExcept(columns[0]))
+                return rows.Length - Math.Min(columns.Length, rows.Count(columns[0]));
+
+            if (rows[0] == rows[^1] && !rows.ContainsAnyExcept(rows[0]))
+                return rows.Length - columns.Count(rows[0]);
+
+            if (rows.Length == columns.Length)
+            {
+                // Both ends differ after trimming, so a one-place shift needs exactly two edits.
+                if ((rows[1] == columns[0] && rows[1..].SequenceEqual(columns[..^1])) ||
+                    (columns[1] == rows[0] && columns[1..].SequenceEqual(rows[..^1])))
+                    return 2;
+
+                int substitutions = TrySubstitutions(rows, columns);
+                if (substitutions >= 0)
+                    return substitutions;
+            }
+        }
+
+        // Bound the quadratic search by input length and cap stack use at 259 integers.
+        int limit = Math.Min(128, rows.Length / 16);
         if (columns.Length >= 256 && rows.Length - columns.Length <= limit)
         {
             int distance = TrySmallDistance(rows, columns, limit);
@@ -99,6 +121,32 @@ public static class NeedlemanWunschStringUtil
         }
 
         return BlockDistance(rows, columns, System.Text.Ascii.IsValid(columns));
+    }
+
+    // If removed and introduced characters are disjoint, the total count of removed
+    // characters must drop by the mismatch count. One edit drops it by at most one,
+    // so direct substitutions are optimal. Mask collisions only force a fallback.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static int TrySubstitutions(ReadOnlySpan<char> rows, ReadOnlySpan<char> columns)
+    {
+        UInt128 removed = 0;
+        UInt128 introduced = 0;
+        int count = 0;
+        int index = 0;
+        while (index < columns.Length)
+        {
+            removed |= UInt128.One << rows[index];
+            introduced |= UInt128.One << columns[index];
+            if ((removed & introduced) != 0)
+                return -1;
+
+            count++;
+            index++;
+            if (index < columns.Length && rows[index] == columns[index])
+                index += rows[index..].CommonPrefixLength(columns[index..]);
+        }
+
+        return count;
     }
 
     // Track the furthest row reached on each diagonal with exactly d edits.
@@ -141,7 +189,7 @@ public static class NeedlemanWunschStringUtil
                 for (int k = start; k <= end; k++)
                     best = Math.Max(best, furthest[k]);
 
-                if (best - previous < (d == 3 ? 16 : 48))
+                if (best - previous < (d == 3 ? 16 : 48) || (d >= 8 && best < (d - 1) * 16))
                     break;
 
                 previous = best;
