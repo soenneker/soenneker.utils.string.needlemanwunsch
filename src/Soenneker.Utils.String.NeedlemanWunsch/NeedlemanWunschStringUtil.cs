@@ -75,6 +75,9 @@ public static class NeedlemanWunschStringUtil
         if (columns.Length == 1)
             return rows.Length - (rows.Contains(columns[0]) ? 1 : 0);
 
+        if (columns.Length > 128 && rows.Length > columns.Length && IsSubsequence(rows, columns))
+            return rows.Length - columns.Length;
+
         if (columns.Length <= 3 && rows.Length <= 16)
             return RowDistance(rows, columns);
 
@@ -343,6 +346,36 @@ public static class NeedlemanWunschStringUtil
         }
 
         return distance;
+    }
+
+    // Greedily consume matching runs. A hit beyond the remaining length difference
+    // would leave too few characters for the rest of the pattern.
+    private static bool IsSubsequence(ReadOnlySpan<char> text, ReadOnlySpan<char> pattern)
+    {
+        for (int attempt = 0; attempt < 4 && !pattern.IsEmpty; attempt++)
+        {
+            int skip = text[..(text.Length - pattern.Length + 1)].IndexOf(pattern[0]);
+            if (skip < 0)
+                return false;
+
+            text = text[(skip + 1)..];
+            pattern = pattern[1..];
+            int run = text.CommonPrefixLength(pattern);
+            text = text[run..];
+            pattern = pattern[run..];
+        }
+        // For many small gaps a simple scan costs less than repeated vector searches.
+        int matched = 0;
+        int slack = text.Length - pattern.Length;
+        for (int i = 0; matched < pattern.Length; i++)
+        {
+            if (text[i] == pattern[matched])
+                matched++;
+            else if (--slack < 0)
+                return false;
+        }
+
+        return true;
     }
 
     private static int SymbolSlot(char value, ReadOnlySpan<int> symbols)
