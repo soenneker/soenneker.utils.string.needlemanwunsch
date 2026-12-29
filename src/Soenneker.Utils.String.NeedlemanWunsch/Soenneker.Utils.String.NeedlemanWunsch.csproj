@@ -43,6 +43,6 @@
         <None Include="..\..\icon.png" Pack="true" PackagePath="\" />
     </ItemGroup>
     <ItemGroup>
-        <PackageReference Include="Soenneker.Utils.Strings.LevenshteinDistance" Version="11.0.359" />
+        <PackageReference Include="Soenneker.Utils.Strings.LevenshteinDistance" Version="11.0.360" />
     </ItemGroup>
 </Project>
